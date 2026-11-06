@@ -264,7 +264,7 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 
         if (!user || !bcrypt.compareSync(password, user.passwordHash)) {
             sendLoginAlert({ username, success: false, ip, userAgent }).catch(error => {
-                console.error('Login alert email failed:', error.message);
+                logMailFailure('Login alert', error);
             });
             return res.status(401).json({ error: 'Invalid credentials' });
         }
@@ -273,7 +273,7 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
         req.session.csrfToken = crypto.randomBytes(24).toString('hex');
 
         sendLoginAlert({ username: user.username, success: true, ip, userAgent }).catch(error => {
-            console.error('Login alert email failed:', error.message);
+            logMailFailure('Login alert', error);
         });
         res.json({ user: { username: user.username }, csrfToken: req.session.csrfToken });
     } catch (error) {
@@ -342,7 +342,7 @@ initDataFile('pages.json', {
         vision: 'To be the leading provider of digital transformation solutions worldwide.'
     },
     contact: {
-        email: 'contact@business.com',
+        email: 'akatwijukasamuel6@gmail.com',
         phone: '+1 234 567 890',
         address: '123 Business Street, Tech City, TC 12345',
         social: {
@@ -858,6 +858,11 @@ app.delete('/api/applications/:id', adminGuard, (req, res) => {
 // Contact form + messages
 // ---------------------------------------------------------------------------
 
+const smtpConfigured = () => Boolean(process.env.SMTP_HOST);
+
+// Security alert emails are on by default; set LOGIN_ALERTS=false to disable.
+const loginAlertsEnabled = process.env.LOGIN_ALERTS !== 'false';
+
 const createTransporter = () => nodemailer.createTransport({
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT) || 587,
@@ -868,10 +873,27 @@ const createTransporter = () => nodemailer.createTransport({
     } : undefined
 });
 
+// Turn SMTP failures into short, actionable warnings instead of alarming
+// stack traces. In particular, Gmail rejects stale/revoked App Passwords
+// with a 535 "Username and Password not accepted" response.
+const logMailFailure = (context, error) => {
+    const message = (error && error.message) || String(error);
+    const isAuthError = (error && (error.code === 'EAUTH' || error.responseCode === 535)) ||
+        /username and password not accepted|badcredentials|invalid login/i.test(message);
+
+    if (isAuthError) {
+        console.warn(`[email] ${context} failed: SMTP rejected the credentials.`);
+        console.warn('[email] Update SMTP_USER / SMTP_PASS in .env (for Gmail, create a new 16-character App Password) and restart the server.');
+        console.warn('[email] To stop login alert emails entirely, set LOGIN_ALERTS=false in .env.');
+        return;
+    }
+    console.warn(`[email] ${context} failed: ${message}`);
+};
+
 const getMailTo = () => process.env.MAIL_TO || readData('pages.json').contact.email;
 
 const sendMail = async ({ to, subject, text, replyTo }) => {
-    if (!process.env.SMTP_HOST) return false;
+    if (!smtpConfigured()) return false;
     const from = process.env.MAIL_FROM || process.env.SMTP_USER || 'no-reply@business.com';
     const transporter = createTransporter();
     await transporter.sendMail({ from, to, subject, text, replyTo });
@@ -888,6 +910,7 @@ const sendContactEmail = async ({ name, email, subject, message }) => {
 };
 
 const sendLoginAlert = async ({ username, success, ip, userAgent }) => {
+    if (!loginAlertsEnabled || !smtpConfigured()) return false;
     const action = success ? 'Successful login' : 'Failed login attempt';
     return sendMail({
         to: getMailTo(),
@@ -921,9 +944,9 @@ app.post('/api/contact', writeLimiter, async (req, res) => {
         writeData('messages.json', messages);
 
         let emailed = false;
-        if (process.env.SMTP_HOST) {
+        if (smtpConfigured()) {
             emailed = await sendContactEmail(body).catch(error => {
-                console.error('Email send failed:', error.message);
+                logMailFailure('Contact notification', error);
                 return false;
             });
         }
@@ -957,7 +980,7 @@ app.delete('/api/messages/:id', adminGuard, (req, res) => {
 
 // Send a test email so the admin can verify SMTP configuration.
 app.post('/api/contact/test', adminGuard, async (req, res) => {
-    if (!process.env.SMTP_HOST) {
+    if (!smtpConfigured()) {
         return res.status(400).json({ error: 'SMTP is not configured. Set SMTP_HOST (and SMTP_USER / SMTP_PASS) in the .env file.' });
     }
     const pages = readData('pages.json');
@@ -971,7 +994,7 @@ app.post('/api/contact/test', adminGuard, async (req, res) => {
         });
         res.json({ success: true, to });
     } catch (error) {
-        console.error('Test email failed:', error.message);
+        logMailFailure('Test email', error);
         res.status(500).json({ error: `Email failed: ${error.message}` });
     }
 });

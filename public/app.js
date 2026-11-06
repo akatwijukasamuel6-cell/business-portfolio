@@ -71,7 +71,20 @@ async function authFetch(url, options = {}) {
     return response;
 }
 
+function resetLoginButton() {
+    // A running lock countdown owns the button state, so leave it alone.
+    if (loginCountdownTimer) return;
+    const btn = document.getElementById('login-btn');
+    const errorEl = document.getElementById('login-error');
+    if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Sign In';
+    }
+    if (errorEl) errorEl.style.display = 'none';
+}
+
 function showAdminLogin() {
+    resetLoginButton();
     document.getElementById('admin-login').style.display = 'block';
     document.getElementById('admin-dashboard').style.display = 'none';
 }
@@ -201,6 +214,7 @@ async function handleLogin(e) {
             authState.csrfToken = data.csrfToken;
             document.getElementById('admin-username').textContent = authState.user.username;
             e.target.reset();
+            resetLoginButton();
             showAdminDashboard();
             loadApplications();
         } else {
